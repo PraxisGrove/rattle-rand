@@ -303,11 +303,22 @@ impl AliasTable {
         if n == 0 {
             return None;
         }
-        let sum: f64 = weights.iter().copied().sum();
+        let mut sum: f64 = weights.iter().copied().sum();
         if !(sum > 0.0) || weights.iter().any(|&w| w < 0.0 || !w.is_finite()) {
             return None;
         }
-        let mut scaled: Vec<f64> = weights.iter().map(|&w| w * (n as f64) / sum).collect();
+        let mut scaled = weights.to_vec();
+        // Either the sum or an individual weight times n can overflow.
+        if sum >= f64::MAX / (n as f64) {
+            let largest = weights.iter().copied().fold(0.0, f64::max);
+            for w in &mut scaled {
+                *w /= largest;
+            }
+            sum = scaled.iter().copied().sum();
+        }
+        for w in &mut scaled {
+            *w = *w * (n as f64) / sum;
+        }
         let mut small = Vec::new();
         let mut large = Vec::new();
         for (i, &p) in scaled.iter().enumerate() {
@@ -356,6 +367,24 @@ impl AliasTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alias_table_preserves_probabilities_at_extreme_scales() {
+        for unit in [f64::from_bits(1), 1.0, 1e307, 2e307] {
+            let weights = [8.0 * unit, 6.0 * unit, 2.0 * unit, 0.0];
+            let table = AliasTable::from_weights(&weights).unwrap();
+
+            // Each column contributes 1/4 of the total mass, split across two outcomes.
+            let mut mass = [0.0; 4];
+            for i in 0..4 {
+                mass[i] += table.prob[i] / 4.0;
+                mass[table.alias[i]] += (1.0 - table.prob[i]) / 4.0;
+            }
+            for (actual, expected) in mass.iter().zip([0.5, 0.375, 0.125, 0.0]) {
+                assert!((*actual - expected).abs() < 1e-14);
+            }
+        }
+    }
 
     #[test]
     fn prng_csprng_shuffle_reservoir_gaussian_and_alias_table() {
